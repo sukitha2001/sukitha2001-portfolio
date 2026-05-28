@@ -3,24 +3,29 @@ import { NextResponse } from 'next/server';
 const GITHUB_USERNAME = 'sukitha2001';
 const GITHUB_API = 'https://api.github.com';
 
-const headers: Record<string, string> = {
-  'Accept': 'application/vnd.github.v3+json',
-  'User-Agent': 'portfolio-app',
-};
-
-if (process.env.GITHUB_TOKEN) {
-  headers['Authorization'] = `token ${process.env.GITHUB_TOKEN}`;
+function buildHeaders(withToken = true): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Accept': 'application/vnd.github.v3+json',
+    'User-Agent': 'portfolio-app',
+  };
+  if (withToken && process.env.GITHUB_TOKEN) {
+    headers['Authorization'] = `token ${process.env.GITHUB_TOKEN}`;
+  }
+  return headers;
 }
 
-async function fetchGitHub(endpoint: string) {
-  const res = await fetch(`${GITHUB_API}${endpoint}`, {
-    headers,
-    next: { revalidate: 3600 }, // cache for 1 hour
-  });
-  if (!res.ok) {
+async function fetchGitHub(endpoint: string): Promise<unknown> {
+  // Try with token first (if available), fall back to unauthenticated
+  for (const useToken of [true, false]) {
+    const res = await fetch(`${GITHUB_API}${endpoint}`, {
+      headers: buildHeaders(useToken),
+      next: { revalidate: 3600 },
+    });
+    if (res.ok) return res.json();
+    if (res.status === 401 && useToken) continue; // try without token
     throw new Error(`GitHub API error: ${res.status} ${res.statusText}`);
   }
-  return res.json();
+  throw new Error('GitHub API request failed');
 }
 
 export async function GET() {
@@ -30,7 +35,7 @@ export async function GET() {
       fetchGitHub(`/users/${GITHUB_USERNAME}/repos?sort=updated&per_page=30&type=owner`),
     ]);
 
-    // Filter out forks, sort by stars then updated
+    const u = user as Record<string, unknown>;
     const ownRepos = (repos as Array<Record<string, unknown>>)
       .filter((r) => !r.fork)
       .sort((a, b) => {
@@ -40,13 +45,10 @@ export async function GET() {
         return new Date(b.updated_at as string).getTime() - new Date(a.updated_at as string).getTime();
       });
 
-    // Compute language stats
     const langMap: Record<string, number> = {};
     for (const repo of ownRepos) {
       const lang = repo.language as string | null;
-      if (lang) {
-        langMap[lang] = (langMap[lang] || 0) + 1;
-      }
+      if (lang) langMap[lang] = (langMap[lang] || 0) + 1;
     }
 
     const totalRepos = ownRepos.length;
@@ -55,19 +57,19 @@ export async function GET() {
 
     return NextResponse.json({
       user: {
-        login: user.login,
-        name: user.name || 'Sukitha Rathnayake',
-        avatar_url: user.avatar_url,
-        bio: user.bio,
-        location: user.location,
-        company: user.company,
-        blog: user.blog,
-        twitter_username: user.twitter_username,
-        public_repos: user.public_repos,
-        followers: user.followers,
-        following: user.following,
-        html_url: user.html_url,
-        created_at: user.created_at,
+        login: u.login,
+        name: u.name || 'Sukitha Rathnayake',
+        avatar_url: u.avatar_url,
+        bio: u.bio,
+        location: u.location,
+        company: u.company,
+        blog: u.blog,
+        twitter_username: u.twitter_username,
+        public_repos: u.public_repos,
+        followers: u.followers,
+        following: u.following,
+        html_url: u.html_url,
+        created_at: u.created_at,
       },
       repos: ownRepos.map((r) => ({
         id: r.id,
@@ -91,16 +93,11 @@ export async function GET() {
         totalRepos,
         totalStars,
         totalForks,
-        topLanguages: Object.entries(langMap)
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 6),
+        topLanguages: Object.entries(langMap).sort((a, b) => b[1] - a[1]).slice(0, 6),
       },
     });
   } catch (error) {
     console.error('GitHub API Error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch GitHub data' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Failed to fetch GitHub data' }, { status: 500 });
   }
 }
